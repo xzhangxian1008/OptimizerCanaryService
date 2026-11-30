@@ -158,8 +158,7 @@ connection unchanged.
 ### One-shot diagnosis job
 
 Job mode connects to TiDB, runs one diagnosis, writes its Markdown report to a
-local file, and exits. An existing output file is replaced. It does not start
-an HTTP server:
+local file or remote object storage, and exits. It does not start an HTTP server:
 
 ```bash
 go run ./cmd -mode job -dsn 'root@tcp(127.0.0.1:4000)/' \
@@ -168,16 +167,53 @@ go run ./cmd -mode job -dsn 'root@tcp(127.0.0.1:4000)/' \
 
 `-dsn` is required and may specify a TCP address or Unix socket. A password in
 the DSN may be exposed in process arguments and shell history.
-`-job-type` accepts `compare` or `recommend-index`. `-job-output` is required.
-If that file already exists, it is replaced. The report is written with
-permissions `0600`.
+`-job-type` accepts `compare` or `recommend-index`. Without
+`-job-output-remote-dir`, `-job-output` is required and the report is written
+locally with permissions `0600`. An existing file is replaced on success.
 `-job-timeout` is optional; its default is `0` (no overall deadline). SIGINT
 and SIGTERM cancel the job. A connection, diagnosis, or file error causes a
 non-zero exit status.
 
+#### Remote job output (S3)
+
+Set `-job-output-remote-dir` to an S3 directory URI to write directly to object
+storage instead of a local file:
+
+```bash
+go run ./cmd -mode job -dsn 'root@tcp(127.0.0.1:4000)/' \
+  -job-type compare -job-output-remote-dir 's3://my-bucket/diagnosis/?region=us-west-2' \
+  -job-timeout 5m
+```
+
+Each invocation produces a unique object under the specified prefix, named
+`compare_<unix-nanoseconds>_<random>.md` (or `recommend-index_...md`).
+With remote output enabled, `-job-output` is optional; if specified, its
+basename determines the report filename stem and extension. No local report
+is written. A failed job uploads a corresponding `*.error.txt` containing the
+error message and still exits non-zero. Error uploads use a separate 30-second
+deadline so they can run even after the diagnosis times out or is cancelled.
+If storage itself is inaccessible, the upload error is reported in the logs.
+
+The AWS SDK default credential chain supports environment variables, profiles,
+and IAM roles. The bucket region can be set with the `region` URI parameter,
+the AWS configuration/environment, or defaults to `us-east-1` when unset.
+The bucket must already exist and the job needs `s3:PutObject` permission on
+the target prefix. S3-compatible storage can specify a custom endpoint:
+
+```text
+s3://my-bucket/diagnosis?endpoint=https://minio.example.com&region=us-east-1&force-path-style=true
+```
+
+Supported URI parameters are `region`, `endpoint`, `force-path-style`, `profile`,
+`access-key`, `secret-access-key`, `session-token`, and `provider=aws`
+(underscore aliases are also accepted). Path-style addressing defaults to
+enabled for an explicit custom endpoint unless `provider=aws` is set.
+Prefer the SDK credential chain over putting credentials in command
+arguments. Remote output currently supports S3 and S3-compatible endpoints.
+
 Existing diagnostic logs can contain unredacted SQL and other sensitive data.
-This mode writes only to a local file; it does not yet upload reports to S3 or
-wait for TiDB to become ready. Use it only where those outputs are protected.
+This mode does not wait for TiDB to become ready. Use it only where logs and
+reports are protected.
 
 ### HTTP service
 

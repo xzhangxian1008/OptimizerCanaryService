@@ -19,6 +19,7 @@ type jobOptions struct {
 	dsn                string
 	diagnosticType     string
 	output             string
+	remoteDir          string
 	timeout            time.Duration
 	slowQuerySQLColumn string
 }
@@ -26,7 +27,8 @@ type jobOptions struct {
 func registerJobFlags(flags *flag.FlagSet) *jobOptions {
 	options := &jobOptions{}
 	flags.StringVar(&options.diagnosticType, "job-type", "", "diagnosis to run: compare or recommend-index (job mode)")
-	flags.StringVar(&options.output, "job-output", "", "report file path; an existing file is replaced (job mode)")
+	flags.StringVar(&options.output, "job-output", "", "local report file path (replaced if it exists), or optional remote report basename (job mode)")
+	flags.StringVar(&options.remoteDir, "job-output-remote-dir", "", "remote report directory URI (s3://bucket/prefix); if omitted, write locally (job mode)")
 	flags.DurationVar(&options.timeout, "job-timeout", 0, "overall job timeout; 0 disables the deadline (job mode)")
 	flags.StringVar(&options.slowQuerySQLColumn, "recommend-index-sql-column", "", "slow-query SQL column: query or in_memory_original_query (job mode)")
 	return options
@@ -37,11 +39,54 @@ type jobDiagnostics interface {
 	RecommendIndex(context.Context) ([]index_advisor.RecommendIndexResult, error)
 }
 
+type jobReportWriter func(context.Context, string) error
+
+func localJobReportWriter(path string) jobReportWriter {
+	return func(_ context.Context, report string) error { return writeReport(path, report) }
+}
+
 func runJob(ctx context.Context, options jobOptions, logger *zap.Logger) error {
+	return runJobWithOutput(ctx, options, logger, runJobWithWriter)
+}
+
+func runJobWithOutput(ctx context.Context, options jobOptions, logger *zap.Logger, run func(context.Context, jobOptions, *zap.Logger, jobReportWriter) error) (err error) {
+	write := localJobReportWriter(options.output)
+	if options.remoteDir != "" {
+		// Use a separate bounded context so even a cancelled job can report its error.
+		storageCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), remoteErrorUploadTimeout)
+		remote, initErr := newRemoteJobOutput(storageCtx, options)
+		cancel()
+		if initErr != nil {
+			return fmt.Errorf("initialize remote job output: %w", initErr)
+		}
+		write = func(ctx context.Context, report string) error {
+			if err := remote.writeReport(ctx, report); err != nil {
+				return err
+			}
+			logger.Info("uploaded diagnostic report", zap.String("uri", remote.reportURI()))
+			return nil
+		}
+		defer func() {
+			if err == nil {
+				return
+			}
+			errorCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), remoteErrorUploadTimeout)
+			defer cancel()
+			if uploadErr := remote.writeError(errorCtx, err); uploadErr != nil {
+				err = errors.Join(err, fmt.Errorf("upload diagnostic error: %w", uploadErr))
+				return
+			}
+			logger.Info("uploaded diagnostic error", zap.String("uri", remote.errorURI()))
+		}()
+	}
+	return run(ctx, options, logger, write)
+}
+
+func runJobWithWriter(ctx context.Context, options jobOptions, logger *zap.Logger, write jobReportWriter) error {
 	if options.diagnosticType != "compare" && options.diagnosticType != "recommend-index" {
 		return errors.New("job-type must be compare or recommend-index")
 	}
-	if strings.TrimSpace(options.output) == "" {
+	if options.remoteDir == "" && strings.TrimSpace(options.output) == "" {
 		return errors.New("job-output must not be empty")
 	}
 	if options.timeout < 0 {
@@ -65,7 +110,7 @@ func runJob(ctx context.Context, options jobOptions, logger *zap.Logger) error {
 	if result.Err != nil {
 		return fmt.Errorf("connect to diagnostic TiDB: %w", result.Err)
 	}
-	if err := executeJob(ctx, options, connections); err != nil {
+	if err := executeJobWithWriter(ctx, options, connections, write); err != nil {
 		return err
 	}
 	logger.Info("diagnostic job finished", zap.String("job", options.diagnosticType))
@@ -73,6 +118,12 @@ func runJob(ctx context.Context, options jobOptions, logger *zap.Logger) error {
 }
 
 func executeJob(ctx context.Context, options jobOptions, diagnostics jobDiagnostics) error {
+	return runJobWithOutput(ctx, options, zap.NewNop(), func(ctx context.Context, options jobOptions, _ *zap.Logger, write jobReportWriter) error {
+		return executeJobWithWriter(ctx, options, diagnostics, write)
+	})
+}
+
+func executeJobWithWriter(ctx context.Context, options jobOptions, diagnostics jobDiagnostics, write jobReportWriter) error {
 	var report string
 	var err error
 	switch options.diagnosticType {
@@ -104,7 +155,7 @@ func executeJob(ctx context.Context, options jobOptions, diagnostics jobDiagnost
 		return err
 	}
 
-	if err := writeReport(options.output, report); err != nil {
+	if err := write(ctx, report); err != nil {
 		return fmt.Errorf("write report: %w", err)
 	}
 	return nil
