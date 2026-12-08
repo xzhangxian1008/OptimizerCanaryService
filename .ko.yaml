@@ -1,0 +1,18 @@
+# Minimal, non-root runtime image for the statically linked Go service.
+defaultBaseImage: cgr.dev/chainguard/static:latest
+
+defaultPlatforms:
+  - linux/amd64
+  - linux/arm64
+
+builds:
+  - id: diagnostic-service
+    dir: .
+    main: ./cmd
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s
+      - -w

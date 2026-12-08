@@ -289,6 +289,61 @@ go test ./...
 
 ## Build a multi-architecture image
 
+### ko (recommended for pure Go builds)
+
+[ko](https://ko.build/) builds the `./cmd` Go entrypoint and publishes an OCI
+container image without a Dockerfile or Docker daemon. The repository's
+`.ko.yaml` cross-compiles for `linux/amd64` and `linux/arm64`, with the same
+`CGO_ENABLED=0`, `-trimpath`, and `-ldflags="-s -w"` settings as the Dockerfile.
+It uses the minimal `cgr.dev/chainguard/static:latest` runtime image, which runs
+as a non-root user (UID/GID 65532) and includes CA certificates but no shell or
+package manager. ko generates an SPDX SBOM by default.
+
+Install ko using its [installation guide](https://ko.build/install/) and make
+sure `go` and `ko` are on `PATH`. For consistent CI builds, pin the Go toolchain
+and ko versions. From the repository root, authenticate to your registry using
+its supported credential mechanism (for example `docker login` where available),
+then build and push both architectures under one tag:
+
+```bash
+export KO_DOCKER_REPO=registry.example.com/my-namespace/optimizer-canary-service
+ko build --bare --tags=v1 ./cmd
+```
+
+Replace the example repository and tag with your own. `--bare` uses
+`KO_DOCKER_REPO` as the image repository without appending a package name or hash.
+The command outputs a digest-qualified image reference that can be used in
+Kubernetes manifests. To build a single architecture instead, pass
+`--platform=linux/amd64` (or `linux/arm64`). For a company-approved base image
+or a reproducible release, set `KO_DEFAULTBASEIMAGE` to the approved multi-arch
+image reference pinned by digest; it must support static binaries, trusted CA
+certificates, and non-root execution. Keep the pinned base and Go dependencies
+up to date and scan the resulting images; an SBOM is not a vulnerability scan.
+
+For local testing, optionally load a single-platform image into Docker without
+pushing it to a registry (`linux/amd64` is an example; use `linux/arm64` on ARM):
+
+```bash
+IMAGE=$(KO_DOCKER_REPO=ko.local ko build --platform=linux/amd64 ./cmd)
+docker run --rm -p 127.0.0.1:8080:8080 "$IMAGE" -http-addr 0.0.0.0:8080
+```
+
+In another terminal, check `curl -fsS http://127.0.0.1:8080/healthz`.
+
+The ko image entrypoint is `/ko-app/cmd`, not `/diagnostic-service`.
+Unlike the Dockerfile image, ko does not set the default `CMD` arguments, so
+pass `-http-addr 0.0.0.0:8080` in service mode or the existing job/prepare
+arguments explicitly. The diagnostic service containers in
+`k8s_diag_service.yaml` and `k8s_diag_job.yaml` already use `args`, so their
+entrypoint does not need to change. Set their `image` to the new image reference
+when deploying. For job mode, ensure the report output directory and TiDB Unix
+socket (including its parent directories) are accessible to UID/GID 65532;
+in particular, the local kind example's `/report` hostPath must be made writable
+by that user on the kind node before running the job. S3 output does not require
+a local report directory, but still needs the appropriate credentials and access.
+
+### Docker Buildx (existing alternative)
+
 The short Docker image ID such as `4894a507a4ae` identifies one local image and one architecture. Use the corresponding multi-architecture repository tag when building; Buildx will select the correct base image for every target platform.
 
 Create and bootstrap a Buildx builder once:
