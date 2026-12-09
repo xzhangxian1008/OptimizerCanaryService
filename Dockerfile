@@ -2,7 +2,7 @@ ARG BASE_IMAGE=rockylinux/rockylinux:9-ubi-micro
 
 # Compile once per target architecture. BuildKit provides TARGETOS/TARGETARCH
 # for each value passed to `docker buildx build --platform ...`.
-FROM --platform=$BUILDPLATFORM golang:1.25 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.4 AS build
 
 WORKDIR /src
 
