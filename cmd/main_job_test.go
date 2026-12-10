@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/xzhangxian1008/OptimizerCanaryService/diagnosis/index_advisor"
 	"go.uber.org/zap"
@@ -15,6 +17,34 @@ import (
 type fakeJobDiagnostics struct {
 	called string
 	err    error
+}
+
+func TestJobMaxExecutionFlag(t *testing.T) {
+	flags := flag.NewFlagSet("job", flag.ContinueOnError)
+	options := registerJobFlags(flags)
+	if options.timeout != 0 {
+		t.Fatalf("unexpected default timeout: %s", options.timeout)
+	}
+	if err := flags.Parse([]string{"-job-max-execution", "5m"}); err != nil {
+		t.Fatal(err)
+	}
+	if options.timeout != 5*time.Minute {
+		t.Fatalf("unexpected job timeout: %s", options.timeout)
+	}
+	if flags.Lookup("job-timeout") != nil {
+		t.Fatal("old timeout flag is still registered")
+	}
+}
+
+func TestJobMaxExecutionRejectsNegativeDuration(t *testing.T) {
+	err := runJob(context.Background(), jobOptions{
+		diagnosticType: "compare",
+		output:         filepath.Join(t.TempDir(), "report.md"),
+		timeout:        -time.Second,
+	}, zap.NewNop())
+	if err == nil || err.Error() != "job-max-execution must not be negative" {
+		t.Fatalf("expected negative limit error, got %v", err)
+	}
 }
 
 func TestRunJobRequiresDSNArgument(t *testing.T) {

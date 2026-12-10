@@ -162,7 +162,7 @@ local file or remote object storage, and exits. It does not start an HTTP server
 
 ```bash
 go run ./cmd -mode job -dsn 'root@tcp(127.0.0.1:4000)/' \
-  -job-type compare -job-output /tmp/compare-report.md -job-timeout 5m
+  -job-type compare -job-output /tmp/compare-report.md -job-max-execution 5m
 ```
 
 `-dsn` is required and may specify a TCP address or Unix socket. A password in
@@ -170,9 +170,12 @@ the DSN may be exposed in process arguments and shell history.
 `-job-type` accepts `compare` or `recommend-index`. Without
 `-job-output-remote-dir`, `-job-output` is required and the report is written
 locally with permissions `0600`. An existing file is replaced on success.
-`-job-timeout` is optional; its default is `0` (no overall deadline). SIGINT
-and SIGTERM cancel the job. A connection, diagnosis, or file error causes a
-non-zero exit status.
+`-job-max-execution` is an optional cooperative diagnosis timeout; its default
+is `0` (no diagnosis deadline). It accepts Go duration values such as `30s`,
+`5m`, or `1h`; negative durations are invalid. When the deadline is reached,
+the job context is cancelled, allowing resource cleanup and error reporting
+before the process exits. SIGINT and SIGTERM also cancel the job. A successful
+job exits with status `0`; a timeout or other job failure exits with status `1`.
 
 #### Remote job output (S3)
 
@@ -182,7 +185,7 @@ storage instead of a local file:
 ```bash
 go run ./cmd -mode job -dsn 'root@tcp(127.0.0.1:4000)/' \
   -job-type compare -job-output-remote-dir 's3://my-bucket/diagnosis/?region=us-west-2' \
-  -job-timeout 5m
+  -job-max-execution 5m
 ```
 
 Each invocation produces a unique object under the specified prefix, named

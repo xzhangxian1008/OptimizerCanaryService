@@ -90,7 +90,7 @@ spec:
             - recommend-index
             - -job-output
             - /report/recommend-index.md
-            - -job-timeout
+            - -job-max-execution
             - 3m
           volumeMounts:
             - name: tidb-socket

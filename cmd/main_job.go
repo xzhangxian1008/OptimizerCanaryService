@@ -29,7 +29,7 @@ func registerJobFlags(flags *flag.FlagSet) *jobOptions {
 	flags.StringVar(&options.diagnosticType, "job-type", "", "diagnosis to run: compare or recommend-index (job mode)")
 	flags.StringVar(&options.output, "job-output", "", "local report file path (replaced if it exists), or optional remote report basename (job mode)")
 	flags.StringVar(&options.remoteDir, "job-output-remote-dir", "", "remote report directory URI (s3://bucket/prefix); if omitted, write locally (job mode)")
-	flags.DurationVar(&options.timeout, "job-timeout", 0, "overall job timeout; 0 disables the deadline (job mode)")
+	flags.DurationVar(&options.timeout, "job-max-execution", 0, "cooperative diagnosis timeout; 0 disables the deadline (job mode)")
 	flags.StringVar(&options.slowQuerySQLColumn, "recommend-index-sql-column", "", "slow-query SQL column: query or in_memory_original_query (job mode)")
 	return options
 }
@@ -90,7 +90,7 @@ func runJobWithWriter(ctx context.Context, options jobOptions, logger *zap.Logge
 		return errors.New("job-output must not be empty")
 	}
 	if options.timeout < 0 {
-		return errors.New("job-timeout must not be negative")
+		return errors.New("job-max-execution must not be negative")
 	}
 	if !index_advisor.IsSupportedSlowQuerySQLColumn(options.slowQuerySQLColumn) {
 		return errors.New("recommend-index-sql-column must be query or in_memory_original_query")
