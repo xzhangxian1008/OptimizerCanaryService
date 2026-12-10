@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -68,22 +69,92 @@ func TestRemoteJobFlag(t *testing.T) {
 	}
 }
 
+func TestFormatRemoteJobTimestamp(t *testing.T) {
+	now := time.Date(2026, 12, 10, 13, 44, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		offset int
+		want   string
+	}{
+		{0, "2026_12_10_13_44_utc0"},
+		{8 * 3600, "2026_12_10_21_44_utc_plus8"},
+		{-8 * 3600, "2026_12_10_05_44_utc_neg8"},
+		{5*3600 + 30*60, "2026_12_10_19_14_utc_plus5_30"},
+		{-3*3600 - 30*60, "2026_12_10_10_14_utc_neg3_30"},
+		{45 * 60, "2026_12_10_14_29_utc_plus0_45"},
+	} {
+		if got := formatRemoteJobTimestamp(now.In(time.FixedZone("test", tc.offset))); got != tc.want {
+			t.Errorf("offset %d: expected %s, got %s", tc.offset, tc.want, got)
+		}
+	}
+}
+
+func TestRemoteJobFilename(t *testing.T) {
+	uri, _ := fakeRemoteJobStorage(t, nil)
+	for _, kind := range []string{"compare", "recommend-index"} {
+		t.Run(kind, func(t *testing.T) {
+			before := formatRemoteJobTimestamp(time.Now())
+			remote, err := newRemoteJobOutput(context.Background(), jobOptions{
+				diagnosticType: kind, remoteDir: uri,
+			})
+			after := formatRemoteJobTimestamp(time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			pattern := regexp.MustCompile(`^reports/nested/` + regexp.QuoteMeta(kind) + `_(` + regexp.QuoteMeta(before) + `|` + regexp.QuoteMeta(after) + `)_[0-9a-f]{6}\.md$`)
+			match := pattern.FindStringSubmatch(remote.reportKey)
+			if match == nil {
+				t.Fatalf("unexpected report name: %s", remote.reportKey)
+			}
+			if want := strings.TrimSuffix(remote.reportKey, ".md") + ".error.txt"; remote.errorKey != want {
+				t.Fatalf("expected error name %s, got %s", want, remote.errorKey)
+			}
+		})
+	}
+}
+
+func TestRemoteJobExplicitFilename(t *testing.T) {
+	localPath := filepath.Join(t.TempDir(), "custom.md")
+	for _, tc := range []struct {
+		name, errorName string
+	}{
+		{"custom.md", "custom.error.txt"},
+		{"custom", "custom.error.txt"},
+		{"custom.txt", "custom.error.txt"},
+		{"subdir/custom.md", "subdir/custom.error.txt"},
+		{" custom.md", " custom.error.txt"},
+		{localPath, strings.TrimSuffix(localPath, ".md") + ".error.txt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			uri, objects := fakeRemoteJobStorage(t, nil)
+			options := jobOptions{diagnosticType: "compare", remoteDir: uri, output: tc.name}
+			for i := 0; i < 2; i++ {
+				if err := executeJob(context.Background(), options, &fakeJobDiagnostics{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := executeJob(context.Background(), options, &fakeJobDiagnostics{err: errors.New("diagnosis failed")}); err == nil {
+				t.Fatal("expected diagnosis failure")
+			}
+			got := objects()
+			prefix := "/test-bucket/reports/nested/"
+			if len(got) != 3 || got[0].path != prefix+tc.name || got[1].path != prefix+tc.name || got[2].path != prefix+tc.errorName {
+				t.Fatalf("unexpected uploaded object names: %+v", got)
+			}
+		})
+	}
+	if _, err := os.Stat(localPath); !os.IsNotExist(err) {
+		t.Fatalf("unexpected local report file: %v", err)
+	}
+}
+
 func TestRemoteJobSuccess(t *testing.T) {
 	uri, objects := fakeRemoteJobStorage(t, nil)
 	for _, kind := range []string{"compare", "recommend-index"} {
 		options := jobOptions{diagnosticType: kind, remoteDir: uri}
-		if kind == "recommend-index" {
-			options.output = filepath.Join(t.TempDir(), "custom.md")
-		}
 		for i := 0; i < 2; i++ {
 			err := executeJob(context.Background(), options, &fakeJobDiagnostics{})
 			if err != nil {
 				t.Fatal(err)
-			}
-		}
-		if options.output != "" {
-			if _, err := os.Stat(options.output); !os.IsNotExist(err) {
-				t.Fatalf("unexpected local file: %v", err)
 			}
 		}
 	}
@@ -95,7 +166,7 @@ func TestRemoteJobSuccess(t *testing.T) {
 	for i, obj := range got {
 		prefix, content := "compare_", "# Compare"
 		if i >= 2 {
-			prefix, content = "custom_", "# Index Recommendation Overview"
+			prefix, content = "recommend-index_", "# Index Recommendation Overview"
 		}
 		if !strings.HasPrefix(obj.path, "/test-bucket/reports/nested/"+prefix) || !strings.HasSuffix(obj.path, ".md") || !strings.Contains(obj.content, content) || obj.contentType != "text/markdown; charset=utf-8" || seen[obj.path] {
 			t.Fatalf("unexpected uploaded report %+v", obj)

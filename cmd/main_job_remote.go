@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/url"
 	"path"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -28,8 +27,7 @@ type remoteJobOutput struct {
 	errorKey  string
 }
 
-// Like TiDB's Plan Replayer, use a timestamp and random suffix for each run,
-// so concurrent jobs and retries never overwrite previous diagnostic results.
+// Generate a timestamped name only when no explicit report name is supplied.
 func newRemoteJobOutput(ctx context.Context, options jobOptions) (*remoteJobOutput, error) {
 	// Preserve literal '+' in credentials, as TiDB's ParseRawURL does.
 	u, err := url.Parse(strings.ReplaceAll(options.remoteDir, "+", "%2B"))
@@ -104,36 +102,52 @@ func newRemoteJobOutput(ctx context.Context, options jobOptions) (*remoteJobOutp
 		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
 	})
 
-	name := options.diagnosticType + ".md"
-	if options.diagnosticType != "compare" && options.diagnosticType != "recommend-index" {
-		name = "job.md"
-	}
-	if output := strings.TrimSpace(options.output); output != "" {
-		name = filepath.Base(output)
-		if name == "." || name == ".." || name == string(filepath.Separator) {
-			name = "job.md"
+	name := options.output
+	if name == "" {
+		stem := options.diagnosticType
+		if stem != "compare" && stem != "recommend-index" {
+			stem = "job"
 		}
+		var random [3]byte
+		if _, err := rand.Read(random[:]); err != nil {
+			return nil, fmt.Errorf("generate remote report filename: %w", err)
+		}
+		name = fmt.Sprintf("%s_%s_%s.md", stem, formatRemoteJobTimestamp(time.Now()), hex.EncodeToString(random[:]))
 	}
-	ext := filepath.Ext(name)
-	stem := strings.TrimSuffix(name, ext)
-	if stem == "" {
-		stem = "job"
+	prefix := path.Clean(strings.Trim(u.Path, "/"))
+	if prefix == "." {
+		prefix = ""
+	} else {
+		prefix += "/"
 	}
-	if ext == "" {
-		ext = ".md"
-	}
-	var random [16]byte
-	if _, err := rand.Read(random[:]); err != nil {
-		return nil, fmt.Errorf("generate remote report filename: %w", err)
-	}
-	stem = fmt.Sprintf("%s_%d_%s", stem, time.Now().UnixNano(), hex.EncodeToString(random[:]))
-	prefix := strings.Trim(u.Path, "/")
+	// Do not clean or rewrite the requested name: S3 keys are not file paths.
 	return &remoteJobOutput{
 		client:    client,
 		bucket:    u.Host,
-		reportKey: path.Join(prefix, stem+ext),
-		errorKey:  path.Join(prefix, stem+".error.txt"),
+		reportKey: prefix + name,
+		errorKey:  prefix + strings.TrimSuffix(name, path.Ext(name)) + ".error.txt",
 	}, nil
+}
+
+func formatRemoteJobTimestamp(t time.Time) string {
+	timestamp := t.Format("2006_01_02_15_04") + "_utc"
+	_, offset := t.Zone()
+	if offset == 0 {
+		return timestamp + "0"
+	}
+	sign := "plus"
+	if offset < 0 {
+		sign = "neg"
+		offset = -offset
+	}
+	timestamp += fmt.Sprintf("_%s%d", sign, offset/3600)
+	if offset%3600 != 0 {
+		timestamp += fmt.Sprintf("_%02d", offset%3600/60)
+		if offset%60 != 0 {
+			timestamp += fmt.Sprintf("_%02d", offset%60)
+		}
+	}
+	return timestamp
 }
 
 func (r *remoteJobOutput) writeReport(ctx context.Context, report string) error {

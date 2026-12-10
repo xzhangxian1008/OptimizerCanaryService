@@ -27,7 +27,7 @@ type jobOptions struct {
 func registerJobFlags(flags *flag.FlagSet) *jobOptions {
 	options := &jobOptions{}
 	flags.StringVar(&options.diagnosticType, "job-type", "", "diagnosis to run: compare or recommend-index (job mode)")
-	flags.StringVar(&options.output, "job-output", "", "local report file path (replaced if it exists), or optional remote report basename (job mode)")
+	flags.StringVar(&options.output, "job-output", "", "local report file path or exact optional remote report name (replaced if it exists; job mode)")
 	flags.StringVar(&options.remoteDir, "job-output-remote-dir", "", "remote report directory URI (s3://bucket/prefix); if omitted, write locally (job mode)")
 	flags.DurationVar(&options.timeout, "job-max-execution", 0, "cooperative diagnosis timeout; 0 disables the deadline (job mode)")
 	flags.StringVar(&options.slowQuerySQLColumn, "recommend-index-sql-column", "", "slow-query SQL column: query or in_memory_original_query (job mode)")

@@ -188,11 +188,22 @@ go run ./cmd -mode job -dsn 'root@tcp(127.0.0.1:4000)/' \
   -job-max-execution 5m
 ```
 
-Each invocation produces a unique object under the specified prefix, named
-`compare_<unix-nanoseconds>_<random>.md` (or `recommend-index_...md`).
-With remote output enabled, `-job-output` is optional; if specified, its
-basename determines the report filename stem and extension. No local report
-is written. A failed job uploads a corresponding `*.error.txt` containing the
+Without `-job-output`, each invocation generates an object name under the
+specified prefix using
+`compare_<YYYY_MM_DD_HH_mm>_<utc-offset>_<random>.md` (or
+`recommend-index_...md`). The timestamp uses the execution environment's
+local time with minute precision and its current UTC offset:
+`utc0` for UTC+0, `utc_plus8` for UTC+8, or `utc_neg8` for UTC-8.
+Non-whole-hour offsets include the minute component (e.g. `utc_plus5_30`).
+The random suffix consists of six lowercase hexadecimal characters.
+For example, `compare_2026_12_10_13_44_utc_plus8_a1b2c3.md`.
+With remote output enabled, `-job-output` is optional; if non-empty, its
+value is used unchanged as the object name under the specified prefix. No
+timestamp, random suffix, or extension is added. For example,
+`-job-output cluster-123.md` writes to
+`s3://my-bucket/diagnosis/cluster-123.md`. A successful upload to an existing
+object name replaces the current object. No local report is written.
+A failed job uploads a corresponding `*.error.txt` containing the
 error message and still exits non-zero. Error uploads use a separate 30-second
 deadline so they can run even after the diagnosis times out or is cancelled.
 If storage itself is inaccessible, the upload error is reported in the logs.
