@@ -18,6 +18,8 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     go build -trimpath -ldflags="-s -w" -o /diagnostic-service ./cmd
 
 FROM ${BASE_IMAGE}
+# The minimal runtime image lacks system CA certificates needed for HTTPS (S3).
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /diagnostic-service /diagnostic-service
 EXPOSE 8080
 ENTRYPOINT ["/diagnostic-service"]
