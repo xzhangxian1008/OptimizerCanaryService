@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/go-sql-driver/mysql"
 	"go.uber.org/zap"
@@ -22,29 +21,14 @@ import (
 // Exercise QueryContext, Scan and errors returned after partial reads.
 type sampleDB struct {
 	driver.Conn
-	results   map[string]driver.Rows
-	queries   []string
-	commands  []string
-	memoryRow []driver.Value
-	memoryErr error
-	setErr    error
+	results map[string]driver.Rows
+	queries []string
 }
 
 func (db *sampleDB) Driver() driver.Driver                        { return nil }
 func (db *sampleDB) Connect(context.Context) (driver.Conn, error) { return db, nil }
 func (db *sampleDB) Close() error                                 { return nil }
 func (db *sampleDB) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
-	db.commands = append(db.commands, query)
-	if query == tidbMemoryQuery {
-		if db.memoryErr != nil {
-			return nil, db.memoryErr
-		}
-		row := db.memoryRow
-		if row == nil {
-			row = []driver.Value{int64(4 << 30), int64(3435973836), int64(1 << 30)}
-		}
-		return &sampleRows{width: 3, rows: [][]driver.Value{row}}, nil
-	}
 	db.queries = append(db.queries, query)
 	rows, ok := db.results[query]
 	if !ok {
@@ -54,8 +38,8 @@ func (db *sampleDB) QueryContext(_ context.Context, query string, _ []driver.Nam
 }
 
 func (db *sampleDB) ExecContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Result, error) {
-	db.commands = append(db.commands, query)
-	return driver.RowsAffected(0), db.setErr
+	db.queries = append(db.queries, query)
+	return nil, fmt.Errorf("unexpected exec: %s", query)
 }
 
 type sampleRows struct {
@@ -366,61 +350,6 @@ func TestRecommendationReportCollectionFailure(t *testing.T) {
 			}
 			if strings.Contains(report, "<table>") || strings.Contains(report, "unexpected query") {
 				t.Fatalf("unexpected report details: %s", report)
-			}
-		})
-	}
-}
-
-func TestSourceQuerySessionQuota(t *testing.T) {
-	const setQuota = "SET SESSION tidb_mem_quota_query = "
-	for _, tc := range []struct {
-		name             string
-		memory           []driver.Value
-		probeErr, setErr error
-		quota            string
-	}{
-		{name: "4 GiB total", quota: "3006477107"},
-		{name: "8 GiB total", memory: []driver.Value{int64(8 << 30), int64(0), int64(1 << 30)}, quota: "6012954214"},
-		{name: "only server limit available", memory: []driver.Value{int64(0), int64(2 << 30), int64(1 << 30)}, quota: "1503238553"},
-		{name: "probe failure", probeErr: errors.New("memory_usage unavailable")},
-		{name: "set failure", setErr: errors.New("cannot change quota"), quota: "3006477107"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			source := &sampleDB{memoryRow: tc.memory, memoryErr: tc.probeErr, setErr: tc.setErr,
-				results: map[string]driver.Rows{
-					slowQueryQuery(""):  &sampleRows{width: 5},
-					currentSummaryQuery: &sampleRows{width: 11},
-					historySummaryQuery: &sampleRows{width: 11},
-				}}
-			db := sql.OpenDB(source)
-			defer db.Close()
-			db.SetMaxOpenConns(1)
-			core, logs := observer.New(zap.InfoLevel)
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-			defer cancel()
-			if _, err := NewSQLRecommendIndexRepository(db, zap.New(core)).newCollector().collect(ctx); err != nil {
-				t.Fatal(err)
-			}
-			var want []string
-			for _, q := range []string{slowQueryQuery(""), currentSummaryQuery, historySummaryQuery} {
-				want = append(want, tidbMemoryQuery)
-				if tc.quota != "" {
-					want = append(want, setQuota+tc.quota)
-				}
-				want = append(want, q)
-				if tc.quota != "" && tc.setErr == nil {
-					want = append(want, setQuota+"1073741824")
-				}
-			}
-			if !slices.Equal(source.commands, want) {
-				t.Fatalf("commands %v, want %v", source.commands, want)
-			}
-			wantWarnings := 0
-			if tc.probeErr != nil || tc.setErr != nil {
-				wantWarnings = 3
-			}
-			if got := logs.FilterLevelExact(zap.WarnLevel).Len(); got != wantWarnings {
-				t.Fatalf("got %d warnings, want %d", got, wantWarnings)
 			}
 		})
 	}

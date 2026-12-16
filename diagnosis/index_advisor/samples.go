@@ -232,15 +232,7 @@ func (c *sampleCollector) readSamples(ctx context.Context, query string,
 	queryCtx, cancel := context.WithTimeout(ctx, recommendIndexQueryTimeout)
 	defer cancel()
 
-	conn, err := c.db.Conn(queryCtx)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	if restore := c.setCollectionQuota(queryCtx, conn); restore != nil {
-		defer restore()
-	}
-	rows, err := conn.QueryContext(queryCtx, query)
+	rows, err := c.db.QueryContext(queryCtx, query)
 	if err != nil {
 		return err
 	}

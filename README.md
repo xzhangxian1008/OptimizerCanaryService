@@ -108,13 +108,7 @@ If all three sources fail, the Markdown report identifies the three tables
 and explains that SQL collection failed. Canceling the enclosing request or
 job still stops the operation.
 
-Before each source query the service reads the dedicated diagnostic TiDB
-instance's `information_schema.memory_usage` and sets the session variable
-`tidb_mem_quota_query` to 70% of `MEMORY_TOTAL` in bytes. It uses
-`MEMORY_LIMIT` if the total is unavailable. The service restores the previous
-quota before returning the connection to the pool. If the probe or setting
-fails, the service logs a warning and attempts the query with the existing
-quota. This setting applies only to the diagnostic connection.
+Source queries use the existing TiDB session value of `tidb_mem_quota_query`.
 
 At the start of each run the collector uses the lowest detected limit among
 the Go runtime memory limit (`GOMEMLIMIT`), visible Linux cgroup memory
