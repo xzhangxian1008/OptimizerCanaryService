@@ -81,9 +81,8 @@ statements from `information_schema.cluster_statements_summary` and the last
 `information_schema.cluster_slow_query`; by default, rows whose
 `In_memory_original_query` is empty are skipped, and the non-empty original SQL
 is added as a candidate.
-The slow-query source is optional because `CLUSTER_SLOW_QUERY` is unavailable
-on some TiDB Cloud tiers and older TiDB versions. It excludes samples without a
-user or user-table metadata, and samples that reference system schemas. TiDB's
+For statement summaries, the collector excludes samples without a user or
+user-table metadata and samples that reference system schemas. TiDB's
 summary tables do not expose an internal-statement flag, so a sample user is
 only a best-effort filter for internal statements. It aggregates execution
 counts and latency by schema and digest, then evaluates SQL in descending total
@@ -91,11 +90,49 @@ latency order until it has collected up to 20 statements with non-empty index
 recommendations. Invalid statements and statements without recommendations are
 skipped. Historical statistics cover complete summary windows, so the 24-hour
 boundary is approximate; history may also be incomplete due to retention or
-eviction. A failed summary query fails the request:
+eviction.
 
 ```bash
 curl -sS -OJ http://127.0.0.1:8080/recommend-index
 ```
+
+In both service and job mode, index recommendation reads slow queries first,
+then the current and historical summaries. It aggregates batches of up to
+1,000 accepted rows, flushing earlier when SQL text reaches 8 MiB. The row
+that crosses the byte threshold stays in the batch.
+
+All three sources are optional. If a query fails or times out, the collector
+logs a warning with the source and error, discards that source's partial rows
+and continues. If history fails, the full current snapshot remains available.
+If all three sources fail, the Markdown report identifies the three tables
+and explains that SQL collection failed. Canceling the enclosing request or
+job still stops the operation.
+
+Before each source query the service reads the dedicated diagnostic TiDB
+instance's `information_schema.memory_usage` and sets the session variable
+`tidb_mem_quota_query` to 70% of `MEMORY_TOTAL` in bytes. It uses
+`MEMORY_LIMIT` if the total is unavailable. The service restores the previous
+quota before returning the connection to the pool. If the probe or setting
+fails, the service logs a warning and attempts the query with the existing
+quota. This setting applies only to the diagnostic connection.
+
+At the start of each run the collector uses the lowest detected limit among
+the Go runtime memory limit (`GOMEMLIMIT`), visible Linux cgroup memory
+limits and physical RAM. If the Go service's resident memory exceeds 80% of
+that limit, it logs a warning, stops reading SQL and evaluates the candidates
+already collected. The report can therefore cover only part of the workload.
+The collector checks before each source and after full batches, with extra
+checks as it approaches the threshold. Sorting and recommendation can still
+use additional memory after collection stops. Set `GOMEMLIMIT` if
+the deployment does not expose a container limit. If it cannot detect any
+limit, the service logs a warning and uses 4 GiB for the 80% check.
+
+The info log `index recommendation SQL collection complete` records accepted
+row counts per source and their `total` before window and digest deduplication.
+A failed source shows `"collection failed"` in place of its count and contributes
+zero to the total. `sql_count_after_aggregated` counts the resulting SQL groups.
+Memory fields report the Go process's starting, ending and sampled peak
+memory in MiB, plus the increase from start to peak. `stopped_by_memory_watermark` flags early termination.
 
 Service and job mode logs default to `info`. Adjust the level at startup with
 `-log-level debug`, `-log-level info`, `-log-level warn`, or `-log-level error`.

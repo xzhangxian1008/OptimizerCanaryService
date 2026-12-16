@@ -19,7 +19,11 @@ func TestAggregateWeightedMetrics(t *testing.T) {
 		{Sample: Sample{SQL: "select 2"}, Digest: "b", ExecCount: 1, ExecTime: 100},
 		{Sample: Sample{Schema: "other", SQL: "select 1"}, Digest: "a", ExecCount: 1, ExecTime: 1},
 	}
-	got := aggregateAndSortSamples(rows)
+	groups := make(sampleGroups)
+	for _, row := range rows {
+		groups.add(row)
+	}
+	got := groups.sorted()
 	if len(got) != 3 || got[0].Digest != "b" {
 		t.Fatalf("unexpected order: %+v", got)
 	}
@@ -82,22 +86,6 @@ func TestHasOnlyUserTables(t *testing.T) {
 		if got := hasOnlyUserTables(tc.tables); got != tc.want {
 			t.Errorf("hasOnlyUserTables(%q) = %v, want %v", tc.tables, got, tc.want)
 		}
-	}
-}
-
-func TestMergeSummaryWindowsUsesCompleteHistory(t *testing.T) {
-	current := []recommendIndexSample{
-		{Instance: "tidb-1", WindowStart: "10:00", ExecCount: 2},
-		{Instance: "tidb-2", WindowStart: "10:00", ExecCount: 3},
-	}
-	history := []recommendIndexSample{
-		{Instance: "tidb-1", WindowStart: "10:00", ExecCount: 4},
-		{Instance: "tidb-1", WindowStart: "10:00", ExecCount: 5},
-		{Instance: "tidb-1", WindowStart: "09:30", ExecCount: 6},
-	}
-	got := mergeSummaryWindows(current, history)
-	if len(got) != 4 || got[0].ExecCount != 4 || got[1].ExecCount != 5 || got[2].ExecCount != 6 || got[3].ExecCount != 3 {
-		t.Fatalf("unexpected windows: %+v", got)
 	}
 }
 

@@ -117,18 +117,18 @@ func (m *ConnectionManager) Compare(ctx context.Context) (string, error) {
 	return compare.NewComparer(compare.NewSQLRepository(db, m.logger), m.logger).Compare(ctx)
 }
 
-func (m *ConnectionManager) RecommendIndex(ctx context.Context) ([]index_advisor.RecommendIndexResult, error) {
+func (m *ConnectionManager) RecommendIndex(ctx context.Context) (index_advisor.RecommendIndexReport, error) {
 	db, err := m.current()
 	if err != nil {
-		return nil, err
+		return index_advisor.RecommendIndexReport{}, err
 	}
 	return index_advisor.NewSQLRecommendIndexRepository(db, m.logger).RecommendIndex(ctx)
 }
 
-func (m *ConnectionManager) RecommendIndexWithSQLColumn(ctx context.Context, column string) ([]index_advisor.RecommendIndexResult, error) {
+func (m *ConnectionManager) RecommendIndexWithSQLColumn(ctx context.Context, column string) (index_advisor.RecommendIndexReport, error) {
 	db, err := m.current()
 	if err != nil {
-		return nil, err
+		return index_advisor.RecommendIndexReport{}, err
 	}
 	return index_advisor.NewSQLRecommendIndexRepository(db, m.logger, column).RecommendIndex(ctx)
 }

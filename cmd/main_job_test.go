@@ -15,8 +15,9 @@ import (
 )
 
 type fakeJobDiagnostics struct {
-	called string
-	err    error
+	indexReport index_advisor.RecommendIndexReport
+	called      string
+	err         error
 }
 
 func TestJobMaxExecutionFlag(t *testing.T) {
@@ -63,9 +64,9 @@ func (f *fakeJobDiagnostics) Compare(context.Context) (string, error) {
 	return "# Compare\n", f.err
 }
 
-func (f *fakeJobDiagnostics) RecommendIndex(context.Context) ([]index_advisor.RecommendIndexResult, error) {
+func (f *fakeJobDiagnostics) RecommendIndex(context.Context) (index_advisor.RecommendIndexReport, error) {
 	f.called = "recommend-index"
-	return nil, f.err
+	return f.indexReport, f.err
 }
 
 func TestExecuteJob(t *testing.T) {
@@ -91,6 +92,18 @@ func TestExecuteJob(t *testing.T) {
 				t.Fatalf("report mode: %v, error: %v", info, err)
 			}
 		})
+	}
+}
+
+func TestJobWritesSQLCollectionFailureReport(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "recommend-index.md")
+	diagnostics := &fakeJobDiagnostics{indexReport: index_advisor.RecommendIndexReport{AllSourcesFailed: true}}
+	if err := executeJob(context.Background(), jobOptions{diagnosticType: "recommend-index", output: path}, diagnostics); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(data), "SQL collection failed") {
+		t.Fatalf("report %q, err %v", data, err)
 	}
 }
 

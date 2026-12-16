@@ -35,7 +35,7 @@ func (h *RecommendIndexHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 		http.Error(w, "slow_query_sql_column must be query or in_memory_original_query", http.StatusBadRequest)
 		return
 	}
-	var results []RecommendIndexResult
+	var results RecommendIndexReport
 	var err error
 	if column != "" {
 		if configurable, ok := h.repository.(ConfigurableRecommendIndexRepository); ok {
@@ -52,7 +52,7 @@ func (h *RecommendIndexHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	report := RenderRecommendIndex(results)
+	report := results.Markdown()
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="recommend-index.md"`)
 	w.WriteHeader(http.StatusOK)

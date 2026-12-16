@@ -57,14 +57,21 @@ type IndexRecommendation struct {
 	improvement     *float64
 }
 
+// RecommendIndexReport distinguishes unavailable SQL sources from a
+// successful analysis that produced no recommendations.
+type RecommendIndexReport struct {
+	Results          []RecommendIndexResult
+	AllSourcesFailed bool
+}
+
 type RecommendIndexRepository interface {
-	RecommendIndex(context.Context) ([]RecommendIndexResult, error)
+	RecommendIndex(context.Context) (RecommendIndexReport, error)
 }
 
 // ConfigurableRecommendIndexRepository supports selecting the SQL column used
 // by the cluster slow-query source for a single request.
 type ConfigurableRecommendIndexRepository interface {
-	RecommendIndexWithSQLColumn(context.Context, string) ([]RecommendIndexResult, error)
+	RecommendIndexWithSQLColumn(context.Context, string) (RecommendIndexReport, error)
 }
 
 type SQLRecommendIndexRepository struct {
@@ -94,54 +101,27 @@ func NewSQLRecommendIndexRepository(db *sql.DB, logger *zap.Logger, slowQuerySQL
 	return &SQLRecommendIndexRepository{db: db, logger: logger, slowQuerySQLColumn: column}
 }
 
-func (r *SQLRecommendIndexRepository) RecommendIndex(ctx context.Context) ([]RecommendIndexResult, error) {
+func (r *SQLRecommendIndexRepository) RecommendIndex(ctx context.Context) (RecommendIndexReport, error) {
 	return r.recommendIndex(ctx)
 }
 
-func (r *SQLRecommendIndexRepository) RecommendIndexWithSQLColumn(ctx context.Context, column string) ([]RecommendIndexResult, error) {
+func (r *SQLRecommendIndexRepository) RecommendIndexWithSQLColumn(ctx context.Context, column string) (RecommendIndexReport, error) {
 	copy := *r
 	copy.slowQuerySQLColumn = NormalizeSlowQuerySQLColumn(column)
 	return copy.recommendIndex(ctx)
 }
 
-func (r *SQLRecommendIndexRepository) recommendIndex(ctx context.Context) ([]RecommendIndexResult, error) {
-	current, err := r.readSamples(ctx, currentSummaryQuery)
+func (r *SQLRecommendIndexRepository) recommendIndex(ctx context.Context) (RecommendIndexReport, error) {
+	collector := r.newCollector()
+	samples, err := collector.collect(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("read current statement summary: %w", err)
+		return RecommendIndexReport{}, err
 	}
-	// for _, sample := range current {
-	// 	r.logger.Info(fmt.Sprintf("xzxdebug: %s", sample.SQL))
-	// }
-	markSampleSource(current, "cluster_statements_summary")
-
-	history, err := r.readSamples(ctx, historySummaryQuery)
-	if err != nil {
-		return nil, fmt.Errorf("read statement summary history: %w", err)
+	if collector.slow.failed && collector.current.failed && collector.history.failed {
+		return RecommendIndexReport{AllSourcesFailed: true}, nil
 	}
-	// for _, sample := range history {
-	// 	r.logger.Info(fmt.Sprintf("xzxdebug: %s", sample.SQL))
-	// }
-	markSampleSource(history, "cluster_statements_summary_history")
-
-	slowQueries, err := r.readSlowQuerySamples(ctx)
-	if err != nil {
-		// CLUSTER_SLOW_QUERY is not available on some TiDB Cloud tiers and
-		// older TiDB versions. Keep statement-summary recommendations usable
-		// when that optional source is unavailable.
-		if isStaleObjectError(err) {
-			r.logger.Warn("skip cluster slow query source", zap.Error(err))
-			slowQueries = nil
-		} else {
-			return nil, fmt.Errorf("read cluster slow query: %w", err)
-		}
-	}
-	// for _, sample := range slowQueries {
-	// 	r.logger.Info(fmt.Sprintf("xzxdebug: %s", sample.SQL))
-	// }
-	markSampleSource(slowQueries, "cluster_slow_query")
-
-	samples := aggregateAndSortSamples(append(mergeSummaryWindows(current, history), slowQueries...))
-	return recommendSamples(ctx, samples, r, r.logger)
+	results, err := recommendSamples(ctx, samples, r, r.logger)
+	return RecommendIndexReport{Results: results}, err
 }
 
 type indexRecommendationRunner interface {
@@ -274,31 +254,49 @@ type recommendIndexSampleKey struct {
 	digest string
 }
 
-func aggregateAndSortSamples(rawSamples []recommendIndexSample) []recommendIndexSample {
-	byKey := make(map[recommendIndexSampleKey]recommendIndexSample, len(rawSamples))
-	for _, sample := range rawSamples {
-		key := recommendIndexSampleKey{schema: strings.ToLower(sample.Schema), digest: strings.ToLower(sample.Digest)}
-		if existing, ok := byKey[key]; ok {
-			totalCount := existing.ExecCount + sample.ExecCount
-			if totalCount > 0 {
-				existing.AvgMem = (existing.AvgMem*float64(existing.ExecCount) + sample.AvgMem*float64(sample.ExecCount)) / float64(totalCount)
-				existing.AvgRequestUnitRead = (existing.AvgRequestUnitRead*float64(existing.ExecCount) + sample.AvgRequestUnitRead*float64(sample.ExecCount)) / float64(totalCount)
-			}
+type sampleGroups map[recommendIndexSampleKey]*recommendIndexSample
 
-			existing.ExecCount = totalCount
-			existing.ExecTime += sample.ExecTime
-			if sample.LastSeen > existing.LastSeen || (sample.LastSeen == existing.LastSeen && sample.SQL < existing.SQL) {
-				existing.SQL, existing.LastSeen, existing.Source = sample.SQL, sample.LastSeen, sample.Source
-			}
-			byKey[key] = existing
-		} else {
-			byKey[key] = sample
-		}
+func (sample recommendIndexSample) key() recommendIndexSampleKey {
+	return recommendIndexSampleKey{schema: strings.ToLower(sample.Schema), digest: strings.ToLower(sample.Digest)}
+}
+
+func (groups sampleGroups) add(sample recommendIndexSample) {
+	key := sample.key()
+	if existing := groups[key]; existing != nil {
+		existing.merge(sample)
+		return
+	}
+	first := sample
+	groups[key] = &first
+}
+
+// Reuse an already aggregated sample when transferring it between groups.
+func (groups sampleGroups) mergeGroup(key recommendIndexSampleKey, sample *recommendIndexSample) {
+	if existing := groups[key]; existing != nil {
+		existing.merge(*sample)
+		return
+	}
+	groups[key] = sample
+}
+
+func (existing *recommendIndexSample) merge(sample recommendIndexSample) {
+	totalCount := existing.ExecCount + sample.ExecCount
+	if totalCount > 0 {
+		existing.AvgMem = (existing.AvgMem*float64(existing.ExecCount) + sample.AvgMem*float64(sample.ExecCount)) / float64(totalCount)
+		existing.AvgRequestUnitRead = (existing.AvgRequestUnitRead*float64(existing.ExecCount) + sample.AvgRequestUnitRead*float64(sample.ExecCount)) / float64(totalCount)
 	}
 
-	samples := make([]recommendIndexSample, 0, len(byKey))
-	for _, sample := range byKey {
-		samples = append(samples, sample)
+	existing.ExecCount = totalCount
+	existing.ExecTime += sample.ExecTime
+	if sample.LastSeen > existing.LastSeen || (sample.LastSeen == existing.LastSeen && sample.SQL < existing.SQL) {
+		existing.SQL, existing.LastSeen, existing.Source = sample.SQL, sample.LastSeen, sample.Source
+	}
+}
+
+func (groups sampleGroups) sorted() []recommendIndexSample {
+	samples := make([]recommendIndexSample, 0, len(groups))
+	for _, sample := range groups {
+		samples = append(samples, *sample)
 	}
 
 	sort.SliceStable(samples, func(i, j int) bool {
@@ -505,6 +503,19 @@ func convertToRecommendableStatement(statement string) string {
 	return strings.TrimSuffix(statement, ";")
 }
 
+const reportHeading = "# Index Recommendation Overview\n\n"
+
+func (r RecommendIndexReport) Markdown() string {
+	if r.AllSourcesFailed {
+		return reportHeading + "**SQL collection failed.** The service could not retrieve SQL samples from any of the three TiDB tables.\n\n" +
+			"- `information_schema." + slowSource + "`\n" +
+			"- `information_schema." + currentSource + "`\n" +
+			"- `information_schema." + historySource + "`\n\n" +
+			"Index recommendation could not run. Check the service logs for the error from each table.\n"
+	}
+	return RenderRecommendIndex(r.Results)
+}
+
 func RenderRecommendIndex(results []RecommendIndexResult) string {
 	sort.SliceStable(results, func(i, j int) bool {
 		if results[i].ExecTime != results[j].ExecTime {
@@ -513,7 +524,7 @@ func RenderRecommendIndex(results []RecommendIndexResult) string {
 		return results[i].Digest < results[j].Digest
 	})
 	var report strings.Builder
-	report.WriteString("# Index Recommendation Overview\n\n")
+	report.WriteString(reportHeading)
 	report.WriteString("SQL and index statements are redacted display templates; hints and plan details may be omitted.\n\n")
 	report.WriteString("<table>\n<thead><tr><th>SQL</th><th>Total Time</th><th>Count</th><th>Database</th><th>Table</th><th>Est Cost Change</th><th>Est Improvement</th><th>Advice</th></tr></thead>\n<tbody>\n")
 	for _, result := range results {

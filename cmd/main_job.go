@@ -36,7 +36,7 @@ func registerJobFlags(flags *flag.FlagSet) *jobOptions {
 
 type jobDiagnostics interface {
 	Compare(context.Context) (string, error)
-	RecommendIndex(context.Context) ([]index_advisor.RecommendIndexResult, error)
+	index_advisor.RecommendIndexRepository
 }
 
 type jobReportWriter func(context.Context, string) error
@@ -130,11 +130,9 @@ func executeJobWithWriter(ctx context.Context, options jobOptions, diagnostics j
 	case "compare":
 		report, err = diagnostics.Compare(ctx)
 	case "recommend-index":
-		var results []index_advisor.RecommendIndexResult
+		var results index_advisor.RecommendIndexReport
 		if options.slowQuerySQLColumn != "" {
-			if configurable, ok := diagnostics.(interface {
-				RecommendIndexWithSQLColumn(context.Context, string) ([]index_advisor.RecommendIndexResult, error)
-			}); ok {
+			if configurable, ok := diagnostics.(index_advisor.ConfigurableRecommendIndexRepository); ok {
 				results, err = configurable.RecommendIndexWithSQLColumn(ctx, options.slowQuerySQLColumn)
 			} else {
 				results, err = diagnostics.RecommendIndex(ctx)
@@ -143,7 +141,7 @@ func executeJobWithWriter(ctx context.Context, options jobOptions, diagnostics j
 			results, err = diagnostics.RecommendIndex(ctx)
 		}
 		if err == nil {
-			report = index_advisor.RenderRecommendIndex(results)
+			report = results.Markdown()
 		}
 	default:
 		return errors.New("job-type must be compare or recommend-index")
